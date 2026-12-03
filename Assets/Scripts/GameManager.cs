@@ -22,6 +22,14 @@ public class GameManager : NetworkBehaviour
 
     void Awake() { Instance = this; }
 
+    public override void OnNetworkSpawn()
+    {
+        if (!IsServer) return;
+        State.Value = GameState.Lobby;
+        SecondsLeft.Value = (int)roundSeconds;
+        ResultText.Value = "";
+    }
+
     public void StartRound()               // called by the host's Start button
     {
         if (!IsServer) return;

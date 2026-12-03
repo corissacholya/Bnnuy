@@ -7,7 +7,7 @@ public class PlayerGame : NetworkBehaviour
 {
     public static readonly List<PlayerGame> All = new List<PlayerGame>();
 
-    // Burrow positions lie on an ellipse inside the 25 x 20 arena
+    // Burrows sit side by side along the top of the arena: 6 per row, 4 m apart
     public const float TopRowZ = 7f;      // top row z (the top edge of the arena is z = 10)
     public const float RowSpacing = 4f;   // 4 m between burrows, and between rows
     static readonly float[] SlotX = { -2f, 2f, -6f, 6f, -10f, 10f };
@@ -25,27 +25,53 @@ public class PlayerGame : NetworkBehaviour
     public NetworkVariable<int> Score = new NetworkVariable<int>(0);
     public NetworkVariable<bool> IsCarrying = new NetworkVariable<bool>(false);
 
+    // Seat 0 = first player, 1 = second player, ...
+    // The HOST decides it and every computer receives it, so name, colour and burrow always agree.
+    public NetworkVariable<int> Seat = new NetworkVariable<int>(0);
+
     Vector3 home;
     GameObject burrow;
 
-    public string DisplayName => $"Player {OwnerClientId + 1}";
+    public string DisplayName => $"Player {Seat.Value + 1}";
+
+    // ---------- Seat numbers (used by the host only) ----------
+    // OwnerClientId is NOT a seat number. Netcode gives out client ids as connections arrive and
+    // never recycles them, so after some retries or rejoins the second player can have id 9.
+    // That is why the host keeps its own list: client id -> lowest free seat (0, 1, 2, ...).
+    static readonly Dictionary<ulong, int> seatOf = new Dictionary<ulong, int>();
+
+    public static int ClaimSeat(ulong clientId)
+    {
+        if (seatOf.TryGetValue(clientId, out int seat)) return seat;   // already has one
+        seat = 0;
+        while (seatOf.ContainsValue(seat)) seat++;                     // lowest seat nobody uses
+        seatOf[clientId] = seat;
+        return seat;
+    }
+
+    public static void ReleaseSeat(ulong clientId) { seatOf.Remove(clientId); }
+    public static void ClearSeats() { seatOf.Clear(); }
 
     // Same formula on every computer, so everyone agrees where each burrow is.
-    // Turning 137.5 degrees per player spreads burrows out for any number of players.
-    public static Vector3 HomeFor(ulong clientId)
+    // Seats 0, 1, 2... fill the top row from the middle outward.
+    // After 6 players a new row starts 4 m lower.
+    public static Vector3 HomeFor(int seat)
     {
-        int index = (int)clientId;
-        float x = SlotX[index % SlotX.Length];
-        float z = TopRowZ - RowSpacing * (index / SlotX.Length);
+        float x = SlotX[seat % SlotX.Length];
+        float z = TopRowZ - RowSpacing * (seat / SlotX.Length);
         return new Vector3(x, 0f, z);
     }
 
     public override void OnNetworkSpawn()
     {
-        All.Add(this);
-        home = HomeFor(OwnerClientId);
+        if (IsServer) Seat.Value = ClaimSeat(OwnerClientId);   // clients get this value together with the spawn
 
-        Color color = Color.HSVToRGB(((int)OwnerClientId * 0.618f) % 1f, 0.6f, 1f);
+        All.Add(this);
+        All.Sort((a, b) => a.Seat.Value.CompareTo(b.Seat.Value));   // same scoreboard order on every computer
+
+        home = HomeFor(Seat.Value);
+
+        Color color = Color.HSVToRGB((Seat.Value * 0.618f) % 1f, 0.6f, 1f);
         foreach (var r in tintRenderers) r.material.color = color;
 
         burrow = Instantiate(burrowPrefab, home, Quaternion.identity);
@@ -58,6 +84,7 @@ public class PlayerGame : NetworkBehaviour
     public override void OnNetworkDespawn()
     {
         All.Remove(this);
+        ReleaseSeat(OwnerClientId);          // free the seat so the next player can take it
         IsCarrying.OnValueChanged -= OnCarryingChanged;
         if (burrow != null) Destroy(burrow);
     }
